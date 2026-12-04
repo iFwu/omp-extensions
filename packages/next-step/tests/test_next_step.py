@@ -692,6 +692,21 @@ export default function(pi) {
                 self.assertEqual(len(session.requests()), 1)
                 self.doCleanups()
 
+    def test_native_model_dialog_escape_does_not_dismiss_cards(self):
+        session = NativeSession(self)
+        session.ready("maintenance")
+        session.send(" ")
+        session.expect_cards("maintenance", checked=(0,))
+        session.send("/model\r")
+        session.wait(lambda: any(row.startswith("╭─ Models") for row in session.screen_rows()), "native model dialog")
+        dismissed = len(session.events("dismissed"))
+        session.send("\x1b[27u")
+        session.drain(0.5)
+        self.assertTrue(any(row.startswith("╭─ Models") for row in session.screen_rows()),
+                        "The native model dialog remains open after its first Escape")
+        self.assertEqual(len(session.events("dismissed")), dismissed, "Model dialog Escape must not dismiss suggestions")
+        self.assertEqual(len(session.requests()), 1)
+
     def test_restart_and_resume_do_not_restore_old_cards(self):
         for resume in (False, True):
             with self.subTest(resume=resume):

@@ -315,6 +315,10 @@ export default function nextStep(pi: ExtensionAPI, timing = {
     return data === "\x1b" || data === "\x1b[27u";
   }
 
+  // Kitty CSI-u Ctrl+Alt+F35: decodable as a key, but unbound in stock OMP and nonprinting in dialogs.
+  const escapeProxyInput = "\x1b[57398;7u";
+  const escapeProxyKey = "ctrl+alt+f35";
+
   function dismissEscape(ctx: ExtensionContext): boolean {
     if (!ownsInput(ctx)) return false;
     const text = ctx.ui.getEditorText();
@@ -384,13 +388,13 @@ export default function nextStep(pi: ExtensionAPI, timing = {
       disposers.push(ctx.ui.composer.addKeyHandler(key => {
         if (failed || !enabled || key.kind === "release" || picker) return false;
         try {
-          if (key.id !== "escape") completionEscapeArmed = false;
+          if (key.id !== "escape" && key.id !== escapeProxyKey) completionEscapeArmed = false;
           const acceptedSample = current;
           if (acceptedSample?.accepted !== undefined && key.id !== "enter") queueMicrotask(() => {
             if (current === acceptedSample && ctx.ui.getEditorText() === "") acceptedSample.accepted = undefined;
           });
           const text = ctx.ui.getEditorText();
-          if ((visible || current?.pending || scheduled) && key.id === "escape" && dismissEscape(ctx)) return true;
+          if ((visible || current?.pending || scheduled) && (key.id === "escape" || key.id === escapeProxyKey) && dismissEscape(ctx)) return true;
           if (visible && available(ctx)) {
             const result = current?.result;
             const up = key.id === "up";
@@ -425,9 +429,12 @@ export default function nextStep(pi: ExtensionAPI, timing = {
     disposers.push(ctx.ui.onTerminalInput(data => {
       if (failed || !enabled) return undefined;
       const completionish = /(?:^|\s)[/@$¥￥][^\s]*$/.test(ctx.ui.getEditorText());
+      // Escape cannot be consumed here: this raw hook runs before focus dispatch, so doing so would
+      // also steal cancellation from native dialogs such as /model. Re-encode it as an unbound key;
+      // only the composer key path above turns that proxy into a card dismissal.
       if (escapeInput(data) && (visible || current?.pending || scheduled) && !picker && selectDepth === 0 &&
-        (!completionish || completionEscapeArmed) && dismissEscape(ctx))
-        return { consume: true };
+        (!completionish || completionEscapeArmed))
+        return { data: escapeProxyInput };
       if (!escapeInput(data)) completionEscapeArmed = false;
       if (picker) {
         // The native picker reports only the chosen label, so remember the key and confirm it as Enter.
