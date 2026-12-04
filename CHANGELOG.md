@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.1
+
+- The session secret prompt tells agents how to pass credential references to foreground Bash and verify authentication with the configured client.
+
 ## 0.12.0
 
 - Next-step generation walks OMP's native `retry.fallbackChains` after a provider error: each credentialed chain entry gets one request, in order, within the existing 60-second deadline. It honors `retry.enabled`, `retry.modelFallback`, and `retry.fallbackOn` like the main session; cancellations and invalid JSON do not move down the chain.
