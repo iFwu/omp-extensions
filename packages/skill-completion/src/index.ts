@@ -1,6 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import type { AutocompleteProvider } from "@oh-my-pi/pi-tui";
-import { CustomEditor } from "@oh-my-pi/pi-tui/prompt/custom-editor";
+import type { AutocompleteProvider } from "@oh-my-pi/pi-coding-agent/autocomplete/autocomplete";
 
 function skillToken(lines: string[], line: number, col: number): string | undefined {
   if (/^[!/%]/.test(lines.join("\n").trimStart())) return;
@@ -63,7 +62,7 @@ export default function (pi: ExtensionAPI) {
             if (!failed && /^[$¥￥]/.test(prefix) && item.value.startsWith("skill:")) {
               try {
                 const token = skillToken(lines, line, col);
-                if (token !== prefix) return { lines, cursorLine: line, cursorCol: col };
+                if (!token || token !== prefix) return { lines, cursorLine: line, cursorCol: col };
                 const start = col - token.length;
                 const insert = `/${item.value} `;
                 const updated = [...lines];
@@ -76,32 +75,11 @@ export default function (pi: ExtensionAPI) {
           getInlineHint: current.getInlineHint?.bind(current),
           trySyncSlashCompletion: current.trySyncSlashCompletion?.bind(current),
           trySyncInlineReplace: current.trySyncInlineReplace?.bind(current),
-          shouldTriggerFileCompletion: current.shouldTriggerFileCompletion?.bind(current),
+          shouldTriggerFileCompletion(lines, line, col) {
+            return !!skillToken(lines, line, col) || current.shouldTriggerFileCompletion?.(lines, line, col) === true;
+          },
         };
       });
-      const previous = ctx.ui.getEditorComponent();
-      const factory: NonNullable<typeof previous> = (tui, theme, keybindings) => {
-        const editor = previous ? previous(tui, theme, keybindings) : new CustomEditor(tui, theme, keybindings);
-        const original = editor.handleInput;
-        const handleInput = (data: string) => {
-          const revision = editor.textRevision;
-          original.call(editor, data);
-          if (failed || editor.textRevision === revision || editor.isAutocompleteActive() || !/^[\x20-\x7e\x7f¥￥]+$/.test(data)) return;
-          let trigger = false;
-          try {
-            const cursor = editor.getCursor();
-            trigger = !!skillToken(editor.getLines(), cursor.line, cursor.col);
-          } catch (error) { fail(error); }
-          // shortcut: OMP 18.12.6 has no public popup trigger; replace when the editor exposes one.
-          // Native Tab opens a list (even for one match); it does not accept it.
-          if (trigger) original.call(editor, "\t");
-        };
-        cleanups.push(() => { if (editor.handleInput === handleInput) editor.handleInput = original; });
-        editor.handleInput = handleInput;
-        return editor;
-      };
-      cleanups.push(() => { if (ctx.ui.getEditorComponent() === factory) ctx.ui.setEditorComponent(previous); });
-      ctx.ui.setEditorComponent(factory);
     } catch (error) { fail(error); }
   });
   pi.on("session_shutdown", cleanup);

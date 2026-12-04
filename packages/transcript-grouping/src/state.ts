@@ -131,7 +131,7 @@ export class GroupingState {
     if (this.lastTextAt !== undefined) this.lastTextAt = this.now();
   }
 
-  finish(message?: AssistantMessage) {
+  finish(message?: AssistantMessage): AssistantMessage | undefined {
     if (this.startedAt === undefined) return;
     if (message?.stopReason === "stop" && !message.content.some(block => block.type === "toolCall")) {
       const group = this.groups.get(messageKey(message));
@@ -139,6 +139,7 @@ export class GroupingState {
       if (text && text.phase !== "commentary") text.marker = this.finalMarker(text);
     }
     this.startedAt = undefined;
+    return message;
   }
 
   awaitingFinal(message: AssistantMessage): boolean {

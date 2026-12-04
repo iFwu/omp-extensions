@@ -34,7 +34,10 @@ def smoke_package(package_directory, install_source=None):
         env.update(PI_CODING_AGENT_DIR=str(agent), PI_CONFIG_DIR=str(agent), PI_NO_TITLE="1")
         packed = subprocess.run(["npm", "pack", "--json", "--ignore-scripts", "--pack-destination", str(root)],
                                 cwd=package_directory, env=env, check=True, capture_output=True, text=True)
-        archive = root / json.loads(packed.stdout)[0]["filename"]
+        pack_info = json.loads(packed.stdout)
+        if isinstance(pack_info, dict):
+            pack_info = list(pack_info.values())
+        archive = root / pack_info[0]["filename"]
         with tarfile.open(archive) as package:
             for member in package.getmembers():
                 assert not {".git", ".venv", "node_modules", "tests", "test_support", "scripts"}.intersection(Path(member.name).parts), member.name

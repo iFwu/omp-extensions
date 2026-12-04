@@ -1,4 +1,4 @@
-import type { AutocompleteItem, AutocompleteProvider } from "@oh-my-pi/pi-tui";
+import type { AutocompleteItem, AutocompleteProvider } from "@oh-my-pi/pi-coding-agent/autocomplete/autocomplete";
 import type { Vault } from "./vault.ts";
 
 /** Completes explicit references from public names; delegates all ordinary editor input. */

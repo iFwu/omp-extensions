@@ -1,4 +1,5 @@
-import { truncateToWidth, visibleWidth, wrapTextWithAnsi, type Theme } from "@oh-my-pi/pi-tui";
+import { truncate, visibleWidth, wrap } from "@oh-my-pi/pi-tui/text/width";
+import type { Theme } from "@oh-my-pi/pi-tui/theme/contract";
 import type { Suggestion } from "./suggestion";
 
 const GAP = 3;
@@ -11,8 +12,8 @@ export function targetIndices(result: Suggestion, selected: number, checked: Rea
   return result.selectionMode === "multiple" && checked.size ? [...checked].sort((a, b) => a - b) : [selected];
 }
 
-export function suggestionRows(theme: Pick<Theme, "fg" | "bold">, result: Suggestion, selected: number, checked: ReadonlySet<number>, editing: boolean, width: number): string[] {
-  const row = (text: string) => truncateToWidth(` ${text}`, width);
+export function suggestionRows(theme: Pick<Theme, "fg" | "style">, result: Suggestion, selected: number, checked: ReadonlySet<number>, editing: boolean, width: number): string[] {
+  const row = (text: string) => truncate(` ${text}`, width);
   const frame = (text: string) => theme.fg("borderMuted", text);
   const muted = (text: string) => theme.fg("muted", text);
   const choice = result.kind === "choice";
@@ -24,19 +25,19 @@ export function suggestionRows(theme: Pick<Theme, "fg" | "bold">, result: Sugges
     const inline = Math.max(...result.actions.map(action => visibleWidth(action.tradeoff))) <= width - lead - column - GAP;
     result.actions.forEach((action, index) => {
       const active = !editing && index === selected;
-      const title = truncateToWidth(action.title, inline ? column : width - lead);
+      const title = truncate(action.title, inline ? column : width - lead);
       const mark = multiple ? `${checked.has(index) ? theme.fg("accent", "[x]") : muted("[ ]")} ` : "";
-      const head = `${frame("│")} ${active ? theme.fg("accent", "›") : " "} ${mark}${muted(String(index + 1))}  ${active ? theme.fg("accent", theme.bold(title)) : theme.bold(title)}`;
+      const head = `${frame("│")} ${active ? theme.fg("accent", "›") : " "} ${mark}${muted(String(index + 1))}  ${active ? theme.fg("accent", theme.style("strong", title)) : theme.style("strong", title)}`;
       if (inline) rows.push(row(`${head}${" ".repeat(column - visibleWidth(title) + GAP)}${muted(action.tradeoff)}`));
-      else rows.push(row(head), ...wrapTextWithAnsi(action.tradeoff, Math.max(1, width - lead)).map(line => row(`${frame("│")}${" ".repeat(lead - 2)}${muted(line)}`)));
+      else rows.push(row(head), ...wrap(action.tradeoff, Math.max(1, width - lead)).map(line => row(`${frame("│")}${" ".repeat(lead - 2)}${muted(line)}`)));
     });
   }
   const targets = targetIndices(result, selected, checked);
   if (!choice || !editing) {
     const draft = targets.map(index => result.actions[index].draft).join(" ").replace(/\s+/g, " ");
-    const lines = wrapTextWithAnsi(draft, Math.max(1, width - 4));
+    const lines = wrap(draft, Math.max(1, width - 4));
     const shown = lines.slice(0, DRAFT_ROWS);
-    if (lines.length > DRAFT_ROWS) shown[DRAFT_ROWS - 1] = truncateToWidth(`${shown[DRAFT_ROWS - 1]}${"\u2026".repeat(2)}`, width - 4);
+    if (lines.length > DRAFT_ROWS) shown[DRAFT_ROWS - 1] = truncate(`${shown[DRAFT_ROWS - 1]}${"\u2026".repeat(2)}`, width - 4);
     rows.push(...shown.map(line => row(`${frame("│")} ${line}`)));
   }
   const hint = editing ? "输入框内容原样发送 · Esc 忽略建议" : choice

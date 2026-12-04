@@ -1,24 +1,71 @@
 {
   "name": "@ifwu/omp-next-step",
-  "version": "0.12.1",
+  "version": "0.13.0",
   "description": "Optional next-step drafts and private local feedback for OMP",
   "type": "module",
   "license": "MIT",
   "author": "iFwu",
-  "repository": { "type": "git", "url": "git+https://git.nice.do/fwu/omp-extensions.git", "directory": "packages/next-step" },
-  "files": ["src", "README.md", "LICENSE"],
-  "engines": { "bun": ">=1.3.14" },
-  "scripts": { "test": "bun test tests/*.test.ts && PYTHONPATH=../.. python3 -m unittest discover -s tests -v" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://git.nice.do/fwu/omp-extensions.git",
+    "directory": "packages/next-step"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "bun": ">=1.3.14"
+  },
+  "scripts": {
+    "test": "bun test tests/*.test.ts && PYTHONPATH=../.. python3 -m unittest discover -s tests -v"
+  },
   "omp": {
-    "extensions": ["src/index.ts"],
+    "extensions": [
+      "src/index.ts"
+    ],
     "settings": {
-      "enabled": { "type": "boolean", "default": false, "description": "Generate optional next-step drafts" },
-      "model": { "type": "string", "default": "@smol", "description": "Independent suggestion model or role" },
-      "effort": { "type": "string", "default": "low", "description": "Suggestion reasoning effort" },
-      "collect": { "type": "boolean", "default": true, "description": "Collect private local evaluation events" },
-      "dataDir": { "type": "string", "description": "Optional private local dataset directory" }
+      "enabled": {
+        "type": "boolean",
+        "default": false,
+        "description": "Generate optional next-step drafts"
+      },
+      "model": {
+        "type": "string",
+        "default": "@smol",
+        "description": "Independent suggestion model or role"
+      },
+      "effort": {
+        "type": "string",
+        "default": "low",
+        "description": "Suggestion reasoning effort"
+      },
+      "collect": {
+        "type": "boolean",
+        "default": true,
+        "description": "Collect private local evaluation events"
+      },
+      "dataDir": {
+        "type": "string",
+        "description": "Optional private local dataset directory"
+      }
     }
   },
-  "peerDependencies": { "@oh-my-pi/pi-ai": "19.1.1", "@oh-my-pi/pi-coding-agent": "19.1.1", "@oh-my-pi/pi-tui": "19.1.1" },
-  "peerDependenciesMeta": { "@oh-my-pi/pi-ai": { "optional": true }, "@oh-my-pi/pi-coding-agent": { "optional": true }, "@oh-my-pi/pi-tui": { "optional": true } }
+  "peerDependencies": {
+    "@oh-my-pi/pi-ai": "19.4.3",
+    "@oh-my-pi/pi-coding-agent": "19.4.3",
+    "@oh-my-pi/pi-tui": "19.4.3"
+  },
+  "peerDependenciesMeta": {
+    "@oh-my-pi/pi-ai": {
+      "optional": true
+    },
+    "@oh-my-pi/pi-coding-agent": {
+      "optional": true
+    },
+    "@oh-my-pi/pi-tui": {
+      "optional": true
+    }
+  }
 }

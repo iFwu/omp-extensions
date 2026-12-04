@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { visibleWidth } from "@oh-my-pi/pi-tui";
+import { visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 import { suggestionRows } from "../src/cards";
 import type { Suggestion } from "../src/suggestion";
 
 const theme = {
   fg: (color: string, text: string) => color === "accent" ? `\x1b[33m${text}\x1b[39m` : text,
-  bold: (text: string) => `\x1b[1m${text}\x1b[22m`,
+  style: (_tokens: string, text: string) => `\x1b[1m${text}\x1b[22m`,
 } as Parameters<typeof suggestionRows>[0];
 const choice: Suggestion = {
   kind: "choice", selectionMode: "single", reason: "两种真实替代方案", question: "先做哪个？",

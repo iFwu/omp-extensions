@@ -1,4 +1,4 @@
-import { visibleWidth } from "@oh-my-pi/pi-tui";
+import { visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 
 export type GroupingMarker = {
   kind: "gap" | "phase" | "final";

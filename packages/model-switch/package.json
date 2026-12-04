@@ -1,6 +1,6 @@
 {
   "name": "@ifwu/omp-model-switch",
-  "version": "0.12.1",
+  "version": "0.13.0",
   "description": "Session-only model switching aliases for OMP",
   "type": "module",
   "license": "MIT",
@@ -31,7 +31,7 @@
     ]
   },
   "peerDependencies": {
-    "@oh-my-pi/pi-coding-agent": "19.1.1"
+    "@oh-my-pi/pi-coding-agent": "19.4.3"
   },
   "peerDependenciesMeta": {
     "@oh-my-pi/pi-coding-agent": {
