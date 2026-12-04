@@ -12,18 +12,8 @@ import { summarizeError } from "./errors";
 import { buildContext, parseSuggestion, PROMPT_VERSION, SYSTEM_PROMPT, type Suggestion } from "./suggestion";
 
 
-function matchesKey(data: string, key: string): boolean {
-  if (key === "enter") return data === "\r" || data === "\n";
-  if (key === "ctrl+enter") return data === "\x1b\r" || data === "\x1b[13;5u" || data === "\x1b[13;5~";
-  if (key === "escape") return data === "\x1b";
-  if (key === "tab") return data === "\t";
-  if (key === "right") return data === "\x1b[C";
-  if (key === "up") return data === "\x1b[A";
-  if (key === "down") return data === "\x1b[B";
-  if (key === "space") return data === " ";
-  if (key === "alt+/") return data === "\x1b/";
-  if (/^alt+[123]$/.test(key)) return data === `\x1b${key.at(-1)}`;
-  return false;
+function isCtrlEnterInput(data: string): boolean {
+  return data === "\x1b\r" || data === "\x1b[13;5u" || data === "\x1b[13;5~";
 }
 
 const WIDGET = "ifwu.next-step";
@@ -126,8 +116,7 @@ export default function nextStep(pi: ExtensionAPI, timing = {
 
   function ownsInput(ctx: ExtensionContext): boolean {
     return enabled && !failed && ctx.mode === "tui" && ctx.agent.kind === "main" && ctx.isIdle() &&
-      !ctx.hasPendingMessages() && !ctx.getPendingPlanReview() &&
-      !ctx.ui.getEditorText().includes("\u0000");
+      !ctx.hasPendingMessages() && !ctx.getPendingPlanReview();
   }
 
   function available(ctx: ExtensionContext): boolean {
@@ -166,16 +155,25 @@ export default function nextStep(pi: ExtensionAPI, timing = {
     outcome = "shown";
   }
 
-  function accept(ctx: ExtensionContext, indices: number[]): boolean {
+  function accept(ctx: ExtensionContext, indices: number[]): string | undefined {
     const sample = current;
     const result = sample?.result;
-    if (!sample || !result || sample.session !== ctx.sessionManager.getSessionId() || !available(ctx)) return false;
+    if (!sample || !result || sample.session !== ctx.sessionManager.getSessionId() || !available(ctx)) return;
     const draft = indices.map(index => result.actions[index].draft).join("\n\n");
     invalidate(ctx, "accepted into draft");
     ctx.ui.setEditorText(draft);
     sample.accepted = draft;
     record(sample, { type: "accepted", indices, draft });
-    return true;
+    return draft;
+  }
+
+  function sendAccepted(ctx: ExtensionContext, sample: Sample, draft: string) {
+    record(sample, { type: "submitted", outcome: "accepted", text: draft.slice(0, 16_000), truncated: draft.length > 16_000, displayed: sample.displayed });
+    ctx.ui.setEditorText("");
+    void pi.sendUserMessage(draft).catch(error => {
+      ctx.ui.setEditorText(draft);
+      ctx.ui.notify(`下一步建议发送失败，草稿已保留：${error instanceof Error ? error.message : String(error)}`, "warning");
+    });
   }
 
   async function choose(ctx: ExtensionContext) {
@@ -192,8 +190,8 @@ export default function nextStep(pi: ExtensionAPI, timing = {
       picker = undefined;
       const index = options.findIndex(option => option.label === selected);
       if (index < 0) return;
-      // Native submit path, exactly as if Enter were pressed on the filled draft.
-      accept(ctx, [index]);
+      const draft = accept(ctx, [index]);
+      if (draft !== undefined && pickSend) sendAccepted(ctx, sample, draft);
     } catch { if (!controller.signal.aborted) fail(ctx); }
     finally {
       if (picker === controller) picker = undefined;
@@ -333,50 +331,67 @@ export default function nextStep(pi: ExtensionAPI, timing = {
       outcome = enabled ? "ready" : "off";
     }
     unsubscribe?.();
-    unsubscribe = ctx.ui.onTerminalInput(data => {
+    const disposers: (() => void)[] = [];
+    unsubscribe = () => {
+      for (const dispose of disposers.splice(0).reverse()) {
+        try { dispose(); } catch (error) { console.error("[next-step] input cleanup failed", error); }
+      }
+    };
+    if (ctx.ui.composer) {
+      disposers.push(ctx.ui.composer.addKeyHandler(key => {
+        if (failed || !enabled || key.kind === "release" || picker) return false;
+        try {
+          const text = ctx.ui.getEditorText();
+          const completionish = /(?:^|\s)[/@$¥￥][^\s]*$/.test(text);
+          if ((visible || current?.pending || scheduled) && ownsInput(ctx) && key.id === "escape" && (!text || !completionish)) {
+            dismiss(ctx);
+            return true;
+          }
+          if (visible && available(ctx)) {
+            const result = current?.result;
+            const up = key.id === "up";
+            if (result?.kind === "choice" && (up || key.id === "down")) {
+              const count = result.actions.length;
+              selected = (selected + (up ? count - 1 : 1)) % count;
+              render(ctx, current!);
+              return true;
+            }
+            if (result?.kind === "choice" && result.selectionMode === "multiple" && key.id === "space") {
+              if (checked.has(selected)) checked.delete(selected);
+              else checked.add(selected);
+              render(ctx, current!);
+              return true;
+            }
+            if (result && (key.id === "tab" || key.id === "right" || key.id === "enter")) {
+              accept(ctx, targetIndices(result, selected, checked));
+              return key.id !== "enter";
+            }
+            if (key.id === "alt+/") { void choose(ctx); return true; }
+            const index = (["alt+1", "alt+2", "alt+3"] as const).indexOf(key.id as "alt+1" | "alt+2" | "alt+3");
+            if (index >= 0 && current?.result?.actions[index]) { accept(ctx, [index]); return true; }
+          }
+          if (current?.pending || scheduled) {
+            invalidate(ctx, "user input");
+            if (current) current.result = undefined;
+          }
+        } catch { fail(ctx); }
+        return false;
+      }));
+    }
+    disposers.push(ctx.ui.onTerminalInput(data => {
       if (failed || !enabled) return undefined;
       if (picker) {
         // The native picker reports only the chosen label, so remember the key and confirm it as Enter.
-        if (!matchesKey(data, "ctrl+enter")) return undefined;
+        if (!isCtrlEnterInput(data)) return undefined;
         pickSend = true;
         return { data: "\r" };
       }
-      if (data === "\x1b[I" || data === "\x1b[O" || /^\x1b\[<\d+;\d+;\d+[Mm]$/.test(data)) return undefined;
-      try {
-        if ((visible || current?.pending || scheduled) && ownsInput(ctx) && matchesKey(data, "escape")) {
-          dismiss(ctx);
-          return { consume: true };
-        }
-        if (visible && available(ctx)) {
-          const result = current?.result;
-          const up = matchesKey(data, "up");
-          if (result?.kind === "choice" && (up || matchesKey(data, "down"))) {
-            const count = result.actions.length;
-            selected = (selected + (up ? count - 1 : 1)) % count;
-            render(ctx, current!);
-            return { consume: true };
-          }
-          if (result?.kind === "choice" && result.selectionMode === "multiple" && matchesKey(data, "space")) {
-            if (checked.has(selected)) checked.delete(selected);
-            else checked.add(selected);
-            render(ctx, current!);
-            return { consume: true };
-          }
-          if (result && (matchesKey(data, "tab") || matchesKey(data, "right") || matchesKey(data, "enter"))) {
-            accept(ctx, targetIndices(result, selected, checked));
-            return matchesKey(data, "enter") ? undefined : { consume: true };
-          }
-          if (data === "\x1b/" || matchesKey(data, "alt+/")) { void choose(ctx); return { consume: true }; }
-          const index = (["alt+1", "alt+2", "alt+3"] as const).findIndex((key, number) => data === `\x1b${number + 1}` || matchesKey(data, key));
-          if (index >= 0 && current?.result?.actions[index]) { accept(ctx, [index]); return { consume: true }; }
-        }
-        if (current?.pending || scheduled) {
-          invalidate(ctx, "user input");
-          if (current) current.result = undefined;
-        }
-      } catch { fail(ctx); }
+      if (data.startsWith("\x1b[200~") && (current?.pending || scheduled) && ownsInput(ctx)) {
+        invalidate(ctx, "user input");
+        if (current) current.result = undefined;
+      }
       return undefined;
-    });
+    }));
   }
 
   pi.on("session_start", async (_event, ctx) => { try { await install(ctx); } catch { fail(ctx); } });

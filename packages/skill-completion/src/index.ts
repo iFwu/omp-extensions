@@ -36,6 +36,25 @@ export default function (pi: ExtensionAPI) {
     if (installed || failed || !ctx.hasUI) return;
     installed = true;
     try {
+      // shortcut: OMP 19.4 has no public completion-trigger API. Re-tag the currency key as
+      // Tab after inserting its text; remove when the composer exposes completion control.
+      if (ctx.ui.composer) {
+        ctx.ui.composer.addKeyHandler(key => {
+          if (failed || key.kind === "release" || !key.text || !/[\$¥￥]/.test(key.text)) return false;
+          const text = key.text;
+          const mutable = key as { -readonly [K in keyof typeof key]: (typeof key)[K] };
+          try {
+            mutable.id = "tab";
+            mutable.raw = "\t";
+            delete mutable.text;
+          } catch {
+            return false;
+          }
+          try { ctx.ui.pasteToEditor(text); }
+          catch (error) { fail(error); return true; }
+          return false;
+        });
+      }
       ctx.ui.addAutocompleteProvider((current): AutocompleteProvider => {
         async function suggestions(lines: string[], line: number, col: number, signal?: AbortSignal) {
           const token = skillToken(lines, line, col);

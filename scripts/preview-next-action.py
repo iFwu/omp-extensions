@@ -230,7 +230,7 @@ def offline_launch(binary, root, server, *, scene=None, effort="low", extra_exte
                XDG_DATA_HOME=str(home / "data"), XDG_CACHE_HOME=str(home / "cache"),
                PI_CODING_AGENT_DIR=str(agent), PI_CONFIG_DIR=str(agent), TERM="xterm-256color",
                NOTIFY_DRY_RUN="1", NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost")
-    command = [binary, "--cwd", str(root), "--model", MAIN_MODEL, "--no-tools",
+    command = [binary, "--cwd", str(root), "--model", MAIN_MODEL,
                "--no-extensions", "--no-rules", "--no-lsp", "--no-title", "--thinking", "off",
                "--session-dir", str(root / "sessions"), "--system-prompt", "Local fixture session. No tools or actions."]
     for path in (*extra_extensions, REPO / "packages/composer/src/index.ts",

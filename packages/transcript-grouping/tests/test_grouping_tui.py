@@ -153,8 +153,7 @@ export default function(pi) {
                 master, slave = pty.openpty()
                 self.addCleanup(os.close, master)
                 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 60, 80, 0, 0))
-                command = [OMP_BIN, "--cwd", directory, "--model", "grouping-test/fixture", "--tools", "read,grouping_wait",
-                           "--no-extensions", "-e", str(grouping), "-e", str(observer),
+                command = [OMP_BIN, "--cwd", directory, "--model", "grouping-test/fixture", "--no-extensions", "-e", str(grouping), "-e", str(observer),
                            "--no-skills", "--no-rules", "--no-lsp", "--no-title", "--thinking", "off",
                            "--session-dir", str(root / "sessions")]
                 if resume:

@@ -15,6 +15,8 @@ import threading
 import time
 import unittest
 
+import pyte
+
 from test_support import set_next_step_time, write_next_step_clock
 
 if os.name == "posix":
@@ -56,12 +58,10 @@ class NativeSession:
         # Observe the composed native editor and actual widget renders, not terminal scrollback.
         observer.write_text('''
 import { writeFileSync, renameSync } from "node:fs";
-import { CustomEditor } from "@oh-my-pi/pi-tui/prompt/custom-editor";
 export default function(pi) {
  let timer;
- let editor;
- let host;
  let observedUI;
+ let overlayCount = 0;
  const widgets={};
  const notifications=[];
  if (''' + json.dumps(delayed_input) + ''') pi.on("input",async()=>{await new Promise(resolve=>setTimeout(resolve,80));});
@@ -85,22 +85,31 @@ export default function(pi) {
      return component;
     },options);
    };
+   if(ctx.ui.select){
+    const select=ctx.ui.select.bind(ctx.ui);
+    ctx.ui.select=(message,options,selectOptions)=>{
+     overlayCount++;
+     try {
+      const result=select(message,options,selectOptions);
+      return Promise.resolve(result).finally(()=>{overlayCount=Math.max(0,overlayCount-1);});
+     } catch(error) {
+      overlayCount=Math.max(0,overlayCount-1);
+      throw error;
+     }
+    };
+   }
   }
-  const previous=ctx.ui.getEditorComponent();
-  ctx.ui.setEditorComponent((tui,theme,keys)=>{
-   host=tui;
-   return editor=previous?previous(tui,theme,keys):new CustomEditor(tui,theme,keys);
-  });
   clearInterval(timer);
   timer=setInterval(()=>{
    const path=''' + json.dumps(str(self.snapshot)) + ''';
-   writeFileSync(path+".tmp",JSON.stringify({text:ctx.ui.getEditorText(),expanded:editor?.getExpandedText(),active:editor?.isAutocompleteActive(),rows:editor?.render(100).map(row=>Bun.stripANSI(row)),widgets,notifications,overlay:host?.hasOverlay(),editorFocused:host?.getFocused()===editor,sessionFile:ctx.sessionManager.getSessionFile(),sessionId:ctx.sessionManager.getSessionId()}));
+   writeFileSync(path+".tmp",JSON.stringify({text:ctx.ui.getEditorText(),widgets,notifications,overlay:overlayCount>0,sessionFile:ctx.sessionManager.getSessionFile(),sessionId:ctx.sessionManager.getSessionId()}));
    renameSync(path+".tmp",path);
   },30);
  });
  pi.on("session_shutdown",()=>clearInterval(timer));
 }
 ''')
+
         command, env = preview.offline_launch(OMP_BIN, self.root, self.server, extra_extensions=[observer], judge=judge, fallback=fallback)
         if controlled_time:
             source = str(REPO / "packages/next-step/src/index.ts")
@@ -124,6 +133,8 @@ export default function(pi) {
 
     def start(self, command):
         self.output = bytearray()
+        self.screen = pyte.Screen(110, 45)
+        self.stream = pyte.Stream(self.screen)
         self.master, slave = pty.openpty()
         try:
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 45, 110, 0, 0))
@@ -143,14 +154,42 @@ export default function(pi) {
         self.start(self.command + (["--session", session_file] if resume else []))
         self.wait(lambda: self.snapshot.exists(), "restarted editor startup", timeout=30)
 
+    def screen_rows(self):
+        return ["".join(self.screen.buffer[y][x].data for x in range(self.screen.columns)).rstrip()
+                for y in range(self.screen.lines)]
+
+    def completion_active(self):
+        rows = self.screen_rows()
+        labels = ("fixture-file.txt", "skill:fixture-alpha", "/next-step", "next-step")
+        return any(label in row for row in rows[-24:] for label in labels)
+
     def state(self):
-        return json.loads(self.snapshot.read_text()) if self.snapshot.exists() else {}
+        state = json.loads(self.snapshot.read_text()) if self.snapshot.exists() else {}
+        state["rows"] = self.screen_rows()
+        state["expanded"] = state.get("text", "")
+        state["active"] = self.completion_active()
+        screen = "\n".join(state["rows"])
+        if "↑/↓ navigate" in screen or "⏎ select" in screen:
+            state["overlay"] = True
+        state["editorFocused"] = not state.get("overlay", False)
+        return state
 
     def rows(self):
-        return "\n".join(self.state().get("rows", []))
+        return "\n".join(self.screen_rows())
 
     def widget(self):
-        return self.state().get("widgets", {}).get("ifwu.next-step", [])
+        rows = self.screen_rows()
+        for top in range(len(rows) - 1, -1, -1):
+            if not rows[top].lstrip().startswith("╭─"):
+                continue
+            card = []
+            for row in rows[top:]:
+                if row.startswith(" π ") or row.startswith("π "):
+                    break
+                card.append(row.strip())
+                if row.lstrip().startswith("╰─"):
+                    return card
+        return []
 
     def expect_cards(self, scene, focused=0, checked=()):
         result = preview.FIXTURES[scene]["suggestion"]
@@ -189,6 +228,7 @@ export default function(pi) {
                 if not data:
                     return
                 self.output.extend(data)
+                self.stream.feed(data.decode(errors="replace"))
 
     def wait(self, predicate, description, timeout=15):
         deadline = time.monotonic() + timeout

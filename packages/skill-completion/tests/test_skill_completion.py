@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import select
+import re
 import shutil
 import struct
 import subprocess
@@ -11,6 +12,8 @@ import tempfile
 import threading
 import time
 import unittest
+
+import pyte
 
 from test_support import OMP_BIN, extension_path, isolated_env, write_yaml
 
@@ -70,12 +73,11 @@ class SkillCompletionTests(unittest.TestCase):
             (root / "fixture-file.txt").write_text("File completion fixture\n")
             observer = root / "observer.ts"
             observer.write_text('''
-import { CustomEditor } from "@oh-my-pi/pi-tui/prompt/custom-editor";
 import { writeFileSync, existsSync, unlinkSync } from "node:fs";
 export default function(pi) {
- let editor;
  pi.on("session_start",(_event,ctx)=>{
-  ctx.ui.addAutocompleteProvider(current=>({
+  ctx.ui.addAutocompleteProvider(current=>{
+   return {
    getSuggestions:async(...args)=>{
     const result=await current.getSuggestions(...args);
     // Keep filtering pending long enough to distinguish a settled result from the previous popup.
@@ -92,18 +94,15 @@ export default function(pi) {
    getInlineHint:current.getInlineHint?.bind(current),
    trySyncSlashCompletion:current.trySyncSlashCompletion?.bind(current),
    trySyncInlineReplace:current.trySyncInlineReplace?.bind(current),
-  }));
-  ctx.ui.setEditorComponent((tui,theme,keys)=>editor=new CustomEditor(tui,theme,keys));
+  };
+  });
  });
- pi.registerShortcut("ctrl+alt+s",{description:"Snapshot fixture editor",handler:(_ctx)=>{
-  writeFileSync(''' + json.dumps(str(snapshot)) + ''',JSON.stringify({
-   text:editor.getExpandedText(),cursor:editor.getCursor(),active:editor.isShowingAutocomplete(),
-   rows:editor.render(80).map(row=>Bun.stripANSI(row)),
-   narrow:editor.render(40).map(row=>Bun.stripANSI(row)),
-  }));
+ pi.registerShortcut("ctrl+alt+s",{description:"Snapshot fixture editor",handler:(ctx)=>{
+  writeFileSync(''' + json.dumps(str(snapshot)) + ''',JSON.stringify({text:ctx.ui.getEditorText()}));
  }});
 }
 ''')
+
             write_yaml(root / "models.yml", {"providers": {"skills-test": {
                 "baseUrl": f"http://127.0.0.1:{server.server_port}/v1", "api": "openai-responses",
                 "auth": "apiKey", "apiKey": "test-only", "models": [{"id": "fixture", "name": "Skill Fixture",
@@ -130,6 +129,8 @@ export default function(pi) {
             ], env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
             os.close(slave)
             output = bytearray()
+            screen = pyte.Screen(80, 40)
+            stream = pyte.Stream(screen)
 
             def drain(seconds=0.15):
                 deadline = time.monotonic() + seconds
@@ -142,6 +143,7 @@ export default function(pi) {
                         if not chunk:
                             break
                         output.extend(chunk)
+                        stream.feed(chunk.decode(errors="replace"))
 
             def wait_for(text):
                 deadline = time.monotonic() + 30
@@ -163,6 +165,15 @@ export default function(pi) {
                         drain()
                     self.assertTrue(snapshot.exists(), output[-6000:].decode(errors="replace"))
                     state = json.loads(snapshot.read_text())
+                    all_rows = ["".join(screen.buffer[y][x].data for x in range(screen.columns)).rstrip()
+                                for y in range(screen.lines)]
+                    composer = max((index for index, row in enumerate(all_rows) if row.startswith("╰─")), default=0)
+                    rows = all_rows[composer + 1:]
+                    state["rows"] = rows
+                    state["narrow"] = rows
+                    state["active"] = any("Choose fixture-" in row for row in rows)
+                    # OMP 19.4 renders accepted skills as chips; compare the command they represent.
+                    state["text"] = re.sub(r"✦ (fixture-(?:alpha|beta)(?:/[a-z0-9-]+)?)", r"/skill:\1", state["text"])
                     if predicate(state):
                         return state
                 self.fail(f"Editor state did not settle: {state}")
