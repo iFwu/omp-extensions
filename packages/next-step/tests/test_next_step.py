@@ -693,19 +693,51 @@ export default function(pi) {
                 self.doCleanups()
 
     def test_native_model_dialog_escape_does_not_dismiss_cards(self):
-        session = NativeSession(self)
-        session.ready("maintenance")
-        session.send(" ")
-        session.expect_cards("maintenance", checked=(0,))
-        session.send("/model\r")
-        session.wait(lambda: any(row.startswith("╭─ Models") for row in session.screen_rows()), "native model dialog")
-        dismissed = len(session.events("dismissed"))
-        session.send("\x1b[27u")
-        session.drain(0.5)
-        self.assertTrue(any(row.startswith("╭─ Models") for row in session.screen_rows()),
-                        "The native model dialog remains open after its first Escape")
-        self.assertEqual(len(session.events("dismissed")), dismissed, "Model dialog Escape must not dismiss suggestions")
-        self.assertEqual(len(session.requests()), 1)
+        baseline = NativeSession(self)
+        command = list(baseline.command)
+        for flag in ("--next-step", "--next-step-model", "--next-step-effort", "--next-step-data-dir"):
+            while flag in command:
+                index = command.index(flag)
+                del command[index:index + (1 if flag == "--next-step" else 2)]
+        baseline.stop()
+        baseline.snapshot.unlink(missing_ok=True)
+        baseline.start(command)
+        baseline.wait(lambda: baseline.snapshot.exists(), "disabled next-step baseline startup", timeout=30)
+
+        candidate = NativeSession(self)
+        candidate.ready("maintenance")
+        candidate.send(" ")
+        candidate.expect_cards("maintenance", checked=(0,))
+
+        def close_with_escape(session):
+            session.send("/model\r")
+            session.wait(lambda: any(row.startswith("╭─ Models") for row in session.screen_rows()), "native model dialog")
+            session.drain(0.5)
+            os.write(session.master, b"\x1b")
+            session.drain(1.0)
+            os.write(session.master, b"y")
+            session.drain(0.5)
+            rows = session.screen_rows()
+            return {
+                "editor": session.editor(),
+                "search": any("🔍 > y" in row for row in rows),
+                "composer": any("you" in row for row in rows[-6:]),
+            }
+
+        disabled = close_with_escape(baseline)
+        dismissed = len(candidate.events("dismissed"))
+        enabled = close_with_escape(candidate)
+        self.assertEqual(enabled, disabled, "One Escape must have the same native /model effect as the disabled baseline")
+        self.assertEqual(enabled["editor"], "y")
+        self.assertFalse(enabled["search"])
+        self.assertTrue(enabled["composer"], "Closing /model must visibly return input focus to the composer")
+        rendered_card = candidate.rows()
+        result = preview.FIXTURES["maintenance"]["suggestion"]
+        self.assertIn(result["actions"][0]["title"], rendered_card)
+        self.assertIn(result["actions"][0]["tradeoff"], rendered_card)
+        self.assertIn("[x]", rendered_card)
+        self.assertEqual(len(candidate.events("dismissed")), dismissed, "Model dialog Escape must not dismiss suggestions")
+        self.assertEqual(len(candidate.requests()), 1)
 
     def test_restart_and_resume_do_not_restore_old_cards(self):
         for resume in (False, True):

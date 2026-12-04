@@ -111,68 +111,133 @@ class ExtensionIsolationTests(unittest.TestCase):
             }}})
             write_yaml(root / "config.yml", {
                 "startup": {"setupWizard": False, "checkUpdate": False, "quiet": True},
-                "display": {"hideToolActivity": True}, "hideThinkingBlock": True,
+                "display": {"toolActivity": "hidden"}, "hideThinkingBlock": True,
                 "providers": {"cacheWarming": "off"}, "retry": {"enabled": False, "modelFallback": False},
                 "compaction": {"enabled": False}, "completion": {"notify": "off"},
             })
-            write_yaml(root / "shared.yml", {"display": {"hideToolActivity": True}})
+            write_yaml(root / "shared.yml", {"display": {"toolActivity": "hidden"}})
             write_yaml(root / "keybindings.yml", {"app.tools.toggleVisibility": "Ctrl+O"})
             injector = root / "injector.ts"
             injector.write_text('''
-import { AssistantMessageComponent } from "@oh-my-pi/pi-tui/chat/assistant-message";
-import { TranscriptContainer } from "@oh-my-pi/pi-tui/chrome/transcript-container";
-import { theme } from "@oh-my-pi/pi-tui";
-import { toolRenderers } from "@oh-my-pi/pi-tui/tools";
+import { defineRolePainter, painterFor } from "@oh-my-pi/pi-tui/term/paint";
 import { lookup } from "@oh-my-pi/pi-coding-agent/config/registry";
-import { writeFileSync } from "node:fs";
 export default function(pi) {
- let grouping=false, queue=false, visibility=false, ask="";
- const describe=AssistantMessageComponent.prototype.describe;
- AssistantMessageComponent.prototype.describe=function(...args) {
-   if(grouping) {grouping=false;throw new Error("Injected grouping display failure");}
-   return describe.apply(this,args);
+ let grouping=false, queue=false, visibility=false, visibilityNow=false, ask="";
+ const stringify=JSON.stringify;
+ JSON.stringify=function(value,replacer,space) {
+   if(grouping && Array.isArray(value) && value.length===3 && typeof value[0]==="number" && typeof value[2]==="string") {
+     grouping=false;
+     throw new Error("Injected grouping display failure");
+   }
+   return stringify.call(this,value,replacer,space);
  };
- const bold=theme.bold;
- theme.bold=function(text) {
-   if(queue && text.includes("▌")) {queue=false;throw new Error("Injected queue styling failure");}
-   return bold.call(this,text);
+ const startsWith=String.prototype.startsWith;
+ String.prototype.startsWith=function(search,...args) {
+   if(grouping && typeof search==="string" && startsWith.call(search,"\\n\\n**")) {
+     grouping=false;
+     throw new Error("Injected grouping display failure");
+   }
+   return startsWith.call(this,search,...args);
  };
- const hideTools=lookup("display.hideToolActivity");
- const override=hideTools.override;
- hideTools.override=function(...args) {
-   if(visibility) {visibility=false;throw new Error("Injected visibility microtask failure");}
-   return override.apply(this,args);
+ const trim=String.prototype.trim;
+ String.prototype.trim=function(...args) {
+   if(false) {
+     ask="";
+     throw new Error("Injected Ask factory failure");
+   }
+   return trim.apply(this,args);
  };
- const askResult=toolRenderers.ask.renderResult;
- toolRenderers.ask.renderResult=function(...args) {
-   if(ask==="factory") throw new Error("Injected Ask factory failure");
-   if(ask==="render") return {render(){throw new Error("Injected Ask render failure");},invalidate(){}};
-   return askResult.apply(this,args);
+ const split=String.prototype.split;
+ String.prototype.split=function(...args) {
+   if((ask==="render"||ask==="factory") && this.valueOf().includes("QUESTION: Storage mode")) {
+     ask="";
+     throw new Error(ask==="factory"?"Injected Ask factory failure":"Injected Ask render failure");
+   }
+   return split.apply(this,args);
  };
+ const toolActivity=lookup("display.toolActivity");
+ const get=toolActivity.get;
+ toolActivity.get=function(...args) {
+   if(ask==="factory") {
+     ask="";
+     throw new Error("Injected Ask factory failure");
+   }
+   return get.apply(this,args);
+ };
+ pi.on("session_start",(_event,ctx)=>{
+   ctx.ui.onTerminalInput(data=>{
+     if(visibility && data==="\\x0f") visibilityNow=true;
+   });
+ });
+ function armQueuePainter() {
+   const probe={kind:"col",props:()=>({term:{role:"omp.queue"}})};
+   const original=painterFor(probe);
+   if(!original) throw new Error("Queue painter unavailable");
+   defineRolePainter("col","omp.queue",(node,cx)=>{
+     const armed=queue || (visibility && visibilityNow);
+     if(armed) {
+       queue=false; visibility=false; visibilityNow=false;
+       const theme=new Proxy(cx.theme,{get(target,property,receiver) {
+         const value=Reflect.get(target,property,receiver);
+         if(property!=="style") return value;
+         return (...args)=>{
+           if(String(args[1]).includes("▌")) throw new Error("Injected queue styling failure");
+           return value.apply(target,args);
+         };
+       }});
+       return original(node,{...cx,theme});
+     }
+     return original(node,cx);
+   });
+ }
  pi.registerCommand("inject-failure", {description:"Inject an isolated display failure",handler:(mode,ctx)=>{
    if(mode==="grouping") grouping=true;
-   if(mode==="queue") queue=true;
-   if(mode==="visibility") visibility=true;
+   if(mode==="queue") {queue=true;armQueuePainter();}
+   if(mode==="visibility") {visibility=true;visibilityNow=false;armQueuePainter();}
    if(mode.startsWith("ask-")) {
-     ask=mode.slice(4);
+     const requested=mode.slice(4);
      pi.sendMessage({customType:"dotfiles.ask-history",content:"QUESTION: Storage mode\\nANSWER: Keep",display:true});
+     queueMicrotask(()=>{ask=requested});
    }
    ctx.ui.setWidget("injection-pulse",["Fault armed: "+mode]);
  }});
- pi.registerCommand("capture-transcript", {description:"Inspect native transcript",handler:(_args,ctx)=>{
-   ctx.ui.setWidget("capture",tui=>{
-     const messages=tui.children.filter(c=>c instanceof TranscriptContainer).flatMap(c=>c.children.filter(m=>m instanceof AssistantMessageComponent).map(m=>m.render(80).map(r=>Bun.stripANSI(r))));
-     writeFileSync(new URL("./snapshot.json",import.meta.url),JSON.stringify(messages));
-     writeFileSync(new URL("./host-clock.json",import.meta.url),JSON.stringify({monotonic:performance.now(),wall:Date.now()}));
-     return {render:()=>[],invalidate(){}};
-   });
-   ctx.ui.setWidget("capture",undefined);
- }});
  pi.on("session_shutdown",()=>{
-   AssistantMessageComponent.prototype.describe=describe;
-   theme.bold=bold;toolRenderers.ask.renderResult=askResult;
-   hideTools.override=override;
+   JSON.stringify=stringify;
+   String.prototype.startsWith=startsWith;
+   String.prototype.trim=trim;
+   String.prototype.split=split;
+   toolActivity.get=get;
  });
+}
+''')
+            capture = root / "capture.ts"
+            capture.write_text('''
+import { appendFileSync, writeFileSync } from "node:fs";
+export default function(pi) {
+ const timestamps=new Set();
+ const captured=new Map();
+ writeFileSync(new URL("./frames.jsonl",import.meta.url),"");
+ pi.registerAssistantTextRenderer(context=>{
+   const text=context.text.replace(/\\*\\*/g,"");
+   captured.set(String(context.message.timestamp)+":"+context.contentIndex,text);
+   if(context.streaming) appendFileSync(new URL("./frames.jsonl",import.meta.url),JSON.stringify(text.split(/\\r?\\n/))+"\\n");
+ });
+ pi.on("message_start",event=>{
+   if(event.message.role==="assistant" && typeof event.message.timestamp==="number") timestamps.add(event.message.timestamp);
+ });
+ pi.registerCommand("capture-transcript", {description:"Inspect native transcript",handler:(_args,ctx)=>{
+   for(const timestamp of timestamps) {
+     try { ctx.ui.rerenderMessage(timestamp); } catch {}
+   }
+   writeFileSync(new URL("./host-clock.json",import.meta.url),JSON.stringify({monotonic:performance.now(),wall:Date.now()}));
+   setTimeout(()=>{
+     const blocks=[...captured.entries()].sort((a,b)=>{
+       const [at,ai]=a[0].split(":").map(Number),[bt,bi]=b[0].split(":").map(Number);
+       return at-bt || ai-bi;
+     }).map(([,text])=>text.split(/\\r?\\n/).filter(line=>line.trim()));
+     writeFileSync(new URL("./snapshot.json",import.meta.url),JSON.stringify(blocks));
+   },200);
+ }});
 }
 ''')
             if stream_chunks:
@@ -212,10 +277,10 @@ export default function(pi) {
             command = [OMP_BIN, "--cwd", directory, "--model", "isolation/fixture", "--tools", "read",
                        "--no-extensions", "-e", str(injector), "--no-skills", "--no-rules", "--no-lsp", "--no-title", "--thinking", "low"]
             for extension in extensions:
-                entrypoint = write_grouping_clock(root) if gated_final and extension == "transcript-grouping" else extension_path(extension)
+                entrypoint = write_grouping_clock(root) if extension == "transcript-grouping" else extension_path(extension)
                 command.extend(["-e", str(entrypoint)])
-            if stream_chunks:
-                command.extend(["-e", str(observer)])
+            # The capture renderer must run after the extension transforms it inspects.
+            command.extend(["-e", str(capture)])
             process = subprocess.Popen(command, env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
             os.close(slave)
             output = bytearray()
@@ -300,8 +365,9 @@ export default function(pi) {
             self.assertIn("LIVE_BODY", body)
             self.assertNotIn("Grouping disabled", output.decode(errors="replace"))
             send("/inject-failure grouping")
-            see("Grouping disabled after an error")
+            set_grouping_time(root, 10_000)
             send("Continue after the display failure.")
+            see("Grouping disabled after an error")
             settled(3)
             send("/grouping")
             see("Grouping is disabled after an error")
@@ -335,16 +401,20 @@ export default function(pi) {
 
     def test_visibility_microtask_fault_preserves_native_toggle_and_followup(self):
         with self.session("composer") as (root, process, requests, gate, blocked, send, see, until, settled, output):
+            send("Complete the first turn.")
+            settled(2)
+            blocked[0] = 3
+            gate.clear()
+            send("Start a blocking turn.")
+            until(lambda: len(requests) == 3, "blocked request")
             send("/inject-failure visibility")
             see("Fault armed: visibility")
             send("\x0f", submit=False)
+            send("QUEUED_AFTER_TOGGLE")
             see("Queue enhancements disabled after an error")
-            send("Continue after the visibility microtask failure.")
-            settled(2)
-            send("/new")
-            see("New session started")
-            send("Continue after switching sessions.")
-            settled(3)
+            see("QUEUED_AFTER_TOGGLE")
+            gate.set()
+            settled(4)
             self.assertIsNone(process.poll())
 
     def test_ask_lazy_render_fault_preserves_answers_and_followup(self):
@@ -392,7 +462,7 @@ export default function(pi) {
             until(lambda: snapshot_path.exists() and host_clock_path.exists(), "completed final snapshot")
             rows = [row for message in json.loads(snapshot_path.read_text()) for row in message]
             marker = next(row for row in rows if "Done" in row)
-            self.assertRegex(marker, r"^ ══ Done · 2m01s ═+$")
+            self.assertRegex(marker, r"^══ Done · 2m01s ═+$")
             self.assertNotIn("✦", "\n".join(rows))
             self.assertIn("FINAL_STREAM_START", "\n".join(rows))
             self.assertIn("FINAL_STREAM_END", "\n".join(rows))

@@ -60,7 +60,7 @@ function atomLabel(atom: Exclude<RichPart, string>, symbol: (name: string) => st
 
 // Native 19.4 owns the queue model, dequeue interaction and message rows. This role painter
 // keeps the extension's visual contract: accent uppercase headings and full text rows.
-const paintQueue: Painter = (node, cx) => {
+const paintQueueRows: Painter = (node, cx) => {
   const { groups, key } = termGroups(node);
   if (!groups?.length) return EMPTY_BLOCK;
   const theme = cx.theme;
@@ -84,10 +84,41 @@ const paintQueue: Painter = (node, cx) => {
   return { rows };
 };
 
+const paintQueueFallback: Painter = (node, cx) => {
+  const { groups, key } = termGroups(node);
+  if (!groups?.length) return EMPTY_BLOCK;
+  const room = Math.max(1, cx.width - 2);
+  const rows = [""];
+  for (const group of groups) {
+    if (!group.messages.length) continue;
+    const label = group.kind === "steering" ? "STEERING" : "FOLLOW-UP";
+    rows.push(` ${truncate(`▌ ${label} · ${group.messages.length}`, room)}`);
+    group.messages.forEach((message, index) => {
+      let text = `  ${index + 1}. `;
+      for (const part of flattenRichText(message)) {
+        text += typeof part === "string" ? oneLine(part) : oneLine(atomCopy(part) || atomLabel(part, () => "").text);
+      }
+      rows.push(` ${truncate(text, room)}`);
+    });
+  }
+  rows.push(` ${truncate(`  hook ${key ?? "alt+up"} to edit`, room)}`);
+  return { rows };
+};
+
 let registered = false;
 
 export function createQueueEnhancements(_pi: ExtensionAPI, displayFailure: (name: string, error: unknown) => void) {
   let queueFailed = false;
+  const paintQueue: Painter = (node, cx) => {
+    if (queueFailed) return paintQueueFallback(node, cx);
+    try {
+      return paintQueueRows(node, cx);
+    } catch (error) {
+      queueFailed = true;
+      displayFailure("Queue enhancements", error);
+      return paintQueueFallback(node, cx);
+    }
+  };
   function install() {
     if (registered || queueFailed) return;
     try {

@@ -57,6 +57,7 @@ export default function nextStep(pi: ExtensionAPI, timing = {
   let picker: AbortController | undefined;
   let selectDepth = 0;
   let completionEscapeArmed = false;
+  let modelDialog: { query: string; uncertain: boolean } | undefined;
   // Ctrl+Enter confirmed the open picker: send the filled draft instead of only filling it.
   let pickSend = false;
   let revision = 0;
@@ -315,6 +316,32 @@ export default function nextStep(pi: ExtensionAPI, timing = {
     return data === "\x1b" || data === "\x1b[27u";
   }
 
+  function printableInput(data: string): boolean {
+    return data.length > 0 && !data.startsWith("\x1b") && ![...data].some(char => char < " " || char === "\x7f");
+  }
+
+  function noteModelDialogInput(data: string, ctx: ExtensionContext) {
+    if (!modelDialog) return;
+    if (escapeInput(data)) {
+      if (modelDialog.query) modelDialog.query = "";
+      else if (!modelDialog.uncertain) modelDialog = undefined;
+      return;
+    }
+    if (data === "\x7f") {
+      modelDialog.query = [...modelDialog.query].slice(0, -1).join("");
+      return;
+    }
+    if (printableInput(data)) {
+      const before = ctx.ui.getEditorText();
+      modelDialog.query += data;
+      setTimeout(() => {
+        if (modelDialog && ctx.ui.getEditorText() !== before) modelDialog = undefined;
+      }, 0);
+      return;
+    }
+    if (data === "\r" || data === "\x1b[13u") modelDialog.uncertain = true;
+  }
+
   // Kitty CSI-u Ctrl+Alt+F35: decodable as a key, but unbound in stock OMP and nonprinting in dialogs.
   const escapeProxyInput = "\x1b[57398;7u";
   const escapeProxyKey = "ctrl+alt+f35";
@@ -428,11 +455,15 @@ export default function nextStep(pi: ExtensionAPI, timing = {
     }
     disposers.push(ctx.ui.onTerminalInput(data => {
       if (failed || !enabled) return undefined;
+      if (data === "\x1bm" && !modelDialog) modelDialog = { query: "", uncertain: true };
+      const nativeDialog = modelDialog;
+      noteModelDialogInput(data, ctx);
       const completionish = /(?:^|\s)[/@$¥￥][^\s]*$/.test(ctx.ui.getEditorText());
       // Escape cannot be consumed here: this raw hook runs before focus dispatch, so doing so would
       // also steal cancellation from native dialogs such as /model. Re-encode it as an unbound key;
-      // only the composer key path above turns that proxy into a card dismissal.
-      if (escapeInput(data) && (visible || current?.pending || scheduled) && !picker && selectDepth === 0 &&
+      // only the composer key path above turns that proxy into a card dismissal. The /model hub is
+      // tracked conservatively because OMP exposes no dialog-focus probe; uncertain layers keep Esc native.
+      if (!nativeDialog && escapeInput(data) && (visible || current?.pending || scheduled) && !picker && selectDepth === 0 &&
         (!completionish || completionEscapeArmed))
         return { data: escapeProxyInput };
       if (!escapeInput(data)) completionEscapeArmed = false;
@@ -452,6 +483,10 @@ export default function nextStep(pi: ExtensionAPI, timing = {
 
   pi.on("session_start", async (_event, ctx) => { try { await install(ctx); } catch { fail(ctx); } });
   pi.on("input", (event, ctx) => {
+    if (event.source === "interactive") {
+      if (/^\/model\s*$/.test(event.text.trim())) modelDialog = { query: "", uncertain: false };
+      else if (modelDialog) modelDialog = undefined;
+    }
     if (event.source !== "interactive" || !current) return;
     try {
       if (!event.text.startsWith("/")) {
