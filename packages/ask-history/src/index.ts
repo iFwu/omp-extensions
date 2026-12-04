@@ -5,6 +5,11 @@ const messageType = "dotfiles.ask-history";
 
 type Answer = { name?: string; question?: string; answer?: string; selectedOptions?: string[] };
 
+function plainRows(content: unknown, width?: number): string[] {
+  return String(content ?? "").split(/\r?\n/).filter(Boolean)
+    .map(line => width === undefined ? line : line.slice(0, Math.max(0, width)));
+}
+
 function answerRows(details: unknown, content: string): string[] {
   const source = details as { answers?: Answer[]; results?: Answer[] } | undefined;
   const answers = source?.answers ?? source?.results ?? [];
@@ -39,12 +44,23 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_start", (_event, ctx) => { context = ctx; });
   pi.registerTranscriptPresenter(block => {
-    if (failed || block.type !== "message" || !("customType" in block.message) || block.message.customType !== messageType) return;
+    if (block.type !== "message" || !("customType" in block.message) || block.message.customType !== messageType) return;
+    const content = String("content" in block.message ? block.message.content : "");
+    const plain = () => {
+      const rows = plainRows(content);
+      return rows.length ? {
+        compact: {
+          label: [{ t: "Ask", s: "toolTitle" as const }],
+          rows: rows.map(line => [{ t: line, s: "muted" as const }]),
+        },
+      } : "hidden" as const;
+    };
     try {
       const activity = toolActivity?.get(pi.pi.settings);
       if (activity && activity !== "hidden") return "hidden";
-      const content = String("content" in block.message ? block.message.content : "").trim();
-      const rows = answerRows("details" in block.message ? block.message.details : undefined, content);
+      if (failed) return plain();
+      const trimmed = content.trim();
+      const rows = answerRows("details" in block.message ? block.message.details : undefined, trimmed);
       if (!rows.length) return "hidden";
       return {
         compact: {
@@ -54,25 +70,19 @@ export default function (pi: ExtensionAPI) {
       };
     } catch (error) {
       fail(error);
-      const content = String("content" in block.message ? block.message.content : "");
-      return {
-        compact: {
-          label: [{ t: "Ask", s: "toolTitle" }],
-          rows: content ? content.split(/\r?\n/).filter(Boolean).map(line => [{ t: line, s: "muted" as const }]) : [],
-        },
-      };
+      return plain();
     }
   });
 
   pi.registerMessageRenderer(messageType, message => ({
     render(width) {
-      if (failed) return [];
+      if (failed) return plainRows(message.content, width);
       try {
         const lines = answerRows(message.details, String(message.content ?? ""));
         return lines.map(line => line.slice(0, Math.max(0, width)));
       } catch (error) {
         fail(error);
-        return String(message.content ?? "").split(/\r?\n/).filter(Boolean).map(line => line.slice(0, Math.max(0, width)));
+        return plainRows(message.content, width);
       }
     },
     isTranscriptBlockCompact: () => true,

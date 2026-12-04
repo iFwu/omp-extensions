@@ -122,7 +122,7 @@ class ExtensionIsolationTests(unittest.TestCase):
 import { defineRolePainter, painterFor } from "@oh-my-pi/pi-tui/term/paint";
 import { lookup } from "@oh-my-pi/pi-coding-agent/config/registry";
 export default function(pi) {
- let grouping=false, queue=false, visibility=false, visibilityNow=false, ask="";
+ let grouping=false, queue=false, visibility=false, visibilityNow=false, ask="", askRecords=0;
  const stringify=JSON.stringify;
  JSON.stringify=function(value,replacer,space) {
    if(grouping && Array.isArray(value) && value.length===3 && typeof value[0]==="number" && typeof value[2]==="string") {
@@ -190,6 +190,10 @@ export default function(pi) {
      return original(node,cx);
    });
  }
+ pi.registerCommand("ask-record", {description:"Insert an Ask history fixture",handler:(answer,ctx)=>{
+   pi.sendMessage({customType:"dotfiles.ask-history",content:"QUESTION: Followup marker\\nANSWER: UNIQUE_ANSWER_"+(++askRecords),display:true});
+   ctx.ui.setWidget("ask-record-pulse",["Ask record inserted"]);
+ }});
  pi.registerCommand("inject-failure", {description:"Inject an isolated display failure",handler:(mode,ctx)=>{
    if(mode==="grouping") grouping=true;
    if(mode==="queue") {queue=true;armQueuePainter();}
@@ -419,13 +423,24 @@ export default function(pi) {
 
     def test_ask_lazy_render_fault_preserves_answers_and_followup(self):
         with self.session("ask-history") as (root, process, requests, gate, blocked, send, see, until, settled, output):
+            send("/ask-record")
+            see("ANSWER: UNIQUE_ANSWER_1")
+            send("Continue after the unfaulted Ask record.")
+            settled(2)
+            self.assertIsNone(process.poll())
+            self.assertNotIn("UNIQUE_ANSWER_1", json.dumps(requests))
+        with self.session("ask-history") as (root, process, requests, gate, blocked, send, see, until, settled, output):
             send("/inject-failure ask-render")
             see("ANSWER: Keep")
             see("Ask history styling disabled after an error")
+            send("/ask-record")
+            see("ANSWER: UNIQUE_ANSWER_1")
             send("Continue after the Ask display failure.")
             settled(2)
             self.assertIsNone(process.poll())
-            self.assertNotIn("QUESTION: Storage mode", json.dumps(requests))
+            payload = json.dumps(requests)
+            self.assertNotIn("QUESTION: Storage mode", payload)
+            self.assertNotIn("UNIQUE_ANSWER_1", payload)
 
     def test_streamed_gap_marker_stays_visible_on_every_frame(self):
         with self.session("transcript-grouping", stream_chunks=True) as (root, process, requests, gate, blocked, send, see, until, settled, output):

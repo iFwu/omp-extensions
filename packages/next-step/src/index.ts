@@ -455,7 +455,7 @@ export default function nextStep(pi: ExtensionAPI, timing = {
     }
     disposers.push(ctx.ui.onTerminalInput(data => {
       if (failed || !enabled) return undefined;
-      if (data === "\x1bm" && !modelDialog) modelDialog = { query: "", uncertain: true };
+      if ((data === "\x1bm" || data === "\x1bp") && !modelDialog) modelDialog = { query: "", uncertain: true };
       const nativeDialog = modelDialog;
       noteModelDialogInput(data, ctx);
       const completionish = /(?:^|\s)[/@$¥￥][^\s]*$/.test(ctx.ui.getEditorText());
@@ -484,7 +484,7 @@ export default function nextStep(pi: ExtensionAPI, timing = {
   pi.on("session_start", async (_event, ctx) => { try { await install(ctx); } catch { fail(ctx); } });
   pi.on("input", (event, ctx) => {
     if (event.source === "interactive") {
-      if (/^\/model\s*$/.test(event.text.trim())) modelDialog = { query: "", uncertain: false };
+      if (/^\/(?:model|switch)\s*$/.test(event.text.trim())) modelDialog = { query: "", uncertain: false };
       else if (modelDialog) modelDialog = undefined;
     }
     if (event.source !== "interactive" || !current) return;
