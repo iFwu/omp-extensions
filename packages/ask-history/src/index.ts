@@ -12,7 +12,11 @@ function answerRows(details: unknown, content: string): string[] {
     const answer = item.answer ?? item.selectedOptions?.join(", ") ?? "";
     return item.question ? `${item.question}: ${answer}` : answer;
   }).filter(Boolean);
-  return rows.length ? rows : content.split(/\r?\n/).filter(Boolean);
+  // Structured current answers carry the full question. Legacy fixtures predate that
+  // shape, so their stored text is the only faithful transcript of what the user saw.
+  if (answers.some(item => item.answer !== undefined)) return rows;
+  const lines = content.split(/\r?\n/).filter(Boolean);
+  return lines.length ? lines : rows;
 }
 
 export default function (pi: ExtensionAPI) {

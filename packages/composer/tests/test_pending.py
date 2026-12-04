@@ -176,8 +176,8 @@ export default function(pi) {
                     until(lambda: len(raw) > before_resize and banner(), 'narrow banner')
                     gates[0].set()
                     until(preparing.exists, 'queued message preparing')
-                    until(lambda: '▌ STEERING · 1' in view() and 'second detail' in view()
-                          and '▌ FOLLOW-UP' in view(), 'only waiting messages remain queued during preparation')
+                    until(lambda: '▌ STEERING · 2' in view() and 'second detail' in view()
+                          and '▌ FOLLOW-UP' in view(), 'preparing steering remains visible until delivery in OMP 19.4')
                     assert len(requests) == 1, requests
                     release_preparation.touch()
                     until(lambda: len(requests) == 2 and '▌ STEERING' in view(), 'first steering delivered')
@@ -205,7 +205,7 @@ export default function(pi) {
                     until(lambda: '▌ FOLLOW-UP' in view() and 'After yield' not in view(), 'new session follow-up')
                     gates[4].set()
                     until(preparing.exists, 'follow-up preparing')
-                    until(lambda: not banner(), 'claimed follow-up leaves the queue during preparation')
+                    until(lambda: '▌ FOLLOW-UP' in view(), 'preparing follow-up remains visible until delivery in OMP 19.4')
                     assert len(requests) == 5, requests
                     release_preparation.touch()
                     until(lambda: len(requests) == 6 and not banner(), 'follow-up delivery')

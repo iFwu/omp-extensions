@@ -68,8 +68,9 @@ export default function(pi) {
  pi.on("session_start",(_event,ctx)=>{
   if(observedUI!==ctx.ui){
    observedUI=ctx.ui;
-   const notify=ctx.ui.notify.bind(ctx.ui);
-   ctx.ui.notify=(message,level)=>{notifications.push({message,level});return notify(message,level);};
+   const notifyHost=Object.getPrototypeOf(ctx.ui) ?? ctx.ui;
+   const notify=notifyHost.notify.bind(notifyHost);
+   notifyHost.notify=(message,level)=>{notifications.push({message,level});return notify(message,level);};
    const setWidget=ctx.ui.setWidget.bind(ctx.ui);
    ctx.ui.setWidget=(key,content,options)=>{
     delete widgets[key];
@@ -85,9 +86,9 @@ export default function(pi) {
      return component;
     },options);
    };
-   if(ctx.ui.select){
-    const select=ctx.ui.select.bind(ctx.ui);
-    ctx.ui.select=(message,options,selectOptions)=>{
+   if(notifyHost.select){
+    const select=notifyHost.select.bind(notifyHost);
+    notifyHost.select=(message,options,selectOptions)=>{
      overlayCount++;
      try {
       const result=select(message,options,selectOptions);
@@ -161,12 +162,12 @@ export default function(pi) {
     def completion_active(self):
         rows = self.screen_rows()
         labels = ("fixture-file.txt", "skill:fixture-alpha", "/next-step", "next-step")
-        return any(label in row for row in rows[-24:] for label in labels)
+        return any(row.startswith("❯") and label in row for row in rows for label in labels)
 
     def state(self):
         state = json.loads(self.snapshot.read_text()) if self.snapshot.exists() else {}
         state["rows"] = self.screen_rows()
-        state["expanded"] = state.get("text", "")
+        state["expanded"] = state.get("expanded") or state.get("text", "")
         state["active"] = self.completion_active()
         screen = "\n".join(state["rows"])
         if "↑/↓ navigate" in screen or "⏎ select" in screen:
@@ -295,7 +296,7 @@ export default function(pi) {
 
     def clear(self):
         if self.state().get("active"):
-            self.send("\x1b")
+            self.send("\x1b[27u")
             self.wait(lambda: not self.state().get("active"), "popup dismissal")
         self.send("\x15")
         self.expect_draft("")
@@ -622,7 +623,7 @@ export default function(pi) {
                     session.send(draft)
                     session.expect_draft(draft)
                     session.expect_cards("maintenance", focused=None, checked=(0,))
-                session.send("\x1b")
+                session.send("\x1b[27u")
                 session.expect_draft(draft)
                 session.expect_no_suggestion()
                 session.clear()
@@ -656,12 +657,12 @@ export default function(pi) {
                 session.wait(lambda: popup_shows(session, label), "native completion popup")
                 session.expect_cards("maintenance", focused=None, checked=(0,))
                 dismissed = len(session.events("dismissed"))
-                session.send("\x1b")
+                session.send("\x1b[27u")
                 session.wait(lambda: not session.state().get("active"), "first Escape dismisses completion")
                 session.expect_draft(text)
                 session.expect_cards("maintenance", focused=None, checked=(0,))
                 self.assertEqual(len(session.events("dismissed")), dismissed)
-                session.send("\x1b")
+                session.send("\x1b[27u")
                 session.expect_draft(text)
                 session.expect_no_suggestion()
                 session.clear()
@@ -680,13 +681,13 @@ export default function(pi) {
                 session.wait(lambda: session.state().get("overlay") or not session.state().get("editorFocused"),
                              "native selector")
                 dismissed = len(session.events("dismissed"))
-                session.send("\x1b")
+                session.send("\x1b[27u")
                 session.wait(lambda: not session.state().get("overlay") and session.state().get("editorFocused"),
                              "first Escape dismisses selector")
                 session.expect_draft("")
                 session.expect_cards("maintenance", checked=(0,))
                 self.assertEqual(len(session.events("dismissed")), dismissed)
-                session.send("\x1b")
+                session.send("\x1b[27u")
                 session.expect_no_suggestion()
                 self.assertEqual(len(session.requests()), 1)
                 self.doCleanups()
@@ -881,7 +882,7 @@ export default function(pi) {
         session.send("$fixture-a")
         session.wait(lambda: popup_shows(session, "skill:fixture-alpha"), "settled skill popup")
         session.send("\t")
-        session.wait(lambda: session.state().get("expanded") == "/skill:fixture-alpha ", "expanded native skill draft")
+        session.wait(lambda: session.state().get("expanded") in ("/skill:fixture-alpha ", "✦ fixture-alpha "), "native skill atom draft")
         self.assertEqual(len(session.requests()), count, "Tab completion must not submit or accept next-step")
         self.assertEqual(session.events("accepted"), [])
 

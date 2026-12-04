@@ -51,7 +51,7 @@ export default function (pi: ExtensionAPI, now?: () => number) {
       const group = state.find(renderContext.message, renderContext.contentIndex);
       const marker = group?.marker;
       if (!marker) return;
-      const label = markerMarkdown(marker, 80);
+      const label = markerMarkdown(marker, process.stdout.columns || 80);
       if (!label) return;
       return renderContext.text.startsWith(label) ? renderContext.text : label + renderContext.text;
     } catch (error) {
@@ -60,7 +60,21 @@ export default function (pi: ExtensionAPI, now?: () => number) {
     }
   });
 
-  pi.on("session_start", (_event, ctx) => { context = ctx; });
+  pi.on("session_start", (_event, ctx) => {
+    context = ctx;
+    if (!ctx.hasUI) return;
+    let columns = process.stdout.columns || 80;
+    // shortcut: assistant text renderers receive no width or resize invalidation in OMP 19.4;
+    // remove this poll when the render context carries width or a transcript resize event exists.
+    ctx.setInterval(() => {
+      const next = process.stdout.columns || 80;
+      if (next === columns || failed) return;
+      columns = next;
+      for (const message of state.groupedMessages()) {
+        try { ctx.ui.rerenderMessage(message.timestamp); } catch { /* settled or offscreen */ }
+      }
+    }, 100);
+  });
   pi.on("agent_start", () => guard(() => state.begin()));
   pi.on("tool_execution_start", event => guard(() => state.toolStarted(event.toolCallId)));
   pi.on("tool_execution_end", event => guard(() => state.toolFinished(event.toolCallId, !!event.isError)));
@@ -87,11 +101,22 @@ export default function (pi: ExtensionAPI, now?: () => number) {
   pi.on("session_switch", () => guard(() => { state = new GroupingState(now); }));
   pi.on("session_shutdown", () => guard(() => { state = new GroupingState(now); }));
 
+  function toggle(ctx: ExtensionContext) {
+    if (failed) {
+      ctx.ui.notify("Grouping is disabled after an error. Restart OMP to retry.", "warning");
+      return;
+    }
+    enabled = !enabled;
+    ctx.ui.notify(`Grouping ${enabled ? "on" : "off"}`, "info");
+    // Assistant text blocks are display-transformed without invalidating the host's cached
+    // transcript rows, so rebuild the visible reply boundary when the operator toggles.
+    for (const message of state.groupedMessages()) {
+      try { ctx.ui.rerenderMessage(message.timestamp); } catch { /* already settled */ }
+    }
+  }
+  pi.registerShortcut("ctrl+s", { description: "Toggle transcript grouping", handler: toggle });
   pi.registerCommand("grouping", {
-    description: "Toggle transcript grouping separators",
-    handler: async (_args, ctx) => {
-      enabled = !enabled;
-      await ctx.ui.notify(`Transcript grouping ${enabled ? "enabled" : "disabled"}`, "info");
-    },
+    description: "Toggle transcript grouping separators (Ctrl+S)",
+    handler: async (_args, ctx) => toggle(ctx),
   });
 }

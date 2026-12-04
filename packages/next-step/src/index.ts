@@ -55,6 +55,8 @@ export default function nextStep(pi: ExtensionAPI, timing = {
   let selected = 0;
   const checked = new Set<number>();
   let picker: AbortController | undefined;
+  let selectDepth = 0;
+  let completionEscapeArmed = false;
   // Ctrl+Enter confirmed the open picker: send the filled draft instead of only filling it.
   let pickSend = false;
   let revision = 0;
@@ -309,6 +311,47 @@ export default function nextStep(pi: ExtensionAPI, timing = {
     }
   }
 
+  function escapeInput(data: string): boolean {
+    return data === "\x1b" || data === "\x1b[27u";
+  }
+
+  function dismissEscape(ctx: ExtensionContext): boolean {
+    if (!ownsInput(ctx)) return false;
+    const text = ctx.ui.getEditorText();
+    const completionish = /(?:^|\s)[/@$¥￥][^\s]*$/.test(text);
+    if (completionish && !completionEscapeArmed) {
+      // Native completion has no public open-state probe. Let the first Escape close a possible
+      // popup; the next Escape for the unchanged draft dismisses the card.
+      completionEscapeArmed = true;
+      return false;
+    }
+    completionEscapeArmed = false;
+    dismiss(ctx);
+    return true;
+  }
+
+  // shortcut: OMP 19.4 exposes no public composer-focus or dialog-open state. The shared UI
+  // object does expose extension select calls, so track them to keep selector Escape ahead of cards.
+  function trackSelects(ctx: ExtensionContext): () => void {
+    type Select = NonNullable<ExtensionContext["ui"]["select"]>;
+    const ui = ctx.ui as ExtensionContext["ui"] & { __nextStepSelectTracked?: boolean };
+    const host = (Object.getPrototypeOf(ui) ?? ui) as ExtensionContext["ui"] & { __nextStepSelectTracked?: boolean };
+    if (typeof host.select !== "function" || host.__nextStepSelectTracked) return () => {};
+    const original = host.select.bind(host) as Select;
+    host.__nextStepSelectTracked = true;
+    host.select = ((message: unknown, options: unknown, selectOptions: unknown) => {
+      selectDepth++;
+      try {
+        const result = original(message as never, options as never, selectOptions as never);
+        return Promise.resolve(result).finally(() => { selectDepth = Math.max(0, selectDepth - 1); });
+      } catch (error) {
+        selectDepth = Math.max(0, selectDepth - 1);
+        throw error;
+      }
+    }) as Select;
+    return () => { if (host.__nextStepSelectTracked) { host.select = original; delete host.__nextStepSelectTracked; } };
+  }
+
   async function install(ctx: ExtensionContext) {
     context = ctx;
     if (ctx.mode !== "tui" || ctx.agent.kind !== "main" || failed) return;
@@ -331,7 +374,7 @@ export default function nextStep(pi: ExtensionAPI, timing = {
       outcome = enabled ? "ready" : "off";
     }
     unsubscribe?.();
-    const disposers: (() => void)[] = [];
+    const disposers: (() => void)[] = [trackSelects(ctx)];
     unsubscribe = () => {
       for (const dispose of disposers.splice(0).reverse()) {
         try { dispose(); } catch (error) { console.error("[next-step] input cleanup failed", error); }
@@ -341,12 +384,13 @@ export default function nextStep(pi: ExtensionAPI, timing = {
       disposers.push(ctx.ui.composer.addKeyHandler(key => {
         if (failed || !enabled || key.kind === "release" || picker) return false;
         try {
+          if (key.id !== "escape") completionEscapeArmed = false;
+          const acceptedSample = current;
+          if (acceptedSample?.accepted !== undefined && key.id !== "enter") queueMicrotask(() => {
+            if (current === acceptedSample && ctx.ui.getEditorText() === "") acceptedSample.accepted = undefined;
+          });
           const text = ctx.ui.getEditorText();
-          const completionish = /(?:^|\s)[/@$¥￥][^\s]*$/.test(text);
-          if ((visible || current?.pending || scheduled) && ownsInput(ctx) && key.id === "escape" && (!text || !completionish)) {
-            dismiss(ctx);
-            return true;
-          }
+          if ((visible || current?.pending || scheduled) && key.id === "escape" && dismissEscape(ctx)) return true;
           if (visible && available(ctx)) {
             const result = current?.result;
             const up = key.id === "up";
@@ -380,6 +424,11 @@ export default function nextStep(pi: ExtensionAPI, timing = {
     }
     disposers.push(ctx.ui.onTerminalInput(data => {
       if (failed || !enabled) return undefined;
+      const completionish = /(?:^|\s)[/@$¥￥][^\s]*$/.test(ctx.ui.getEditorText());
+      if (escapeInput(data) && (visible || current?.pending || scheduled) && !picker && selectDepth === 0 &&
+        (!completionish || completionEscapeArmed) && dismissEscape(ctx))
+        return { consume: true };
+      if (!escapeInput(data)) completionEscapeArmed = false;
       if (picker) {
         // The native picker reports only the chosen label, so remember the key and confirm it as Enter.
         if (!isCtrlEnterInput(data)) return undefined;

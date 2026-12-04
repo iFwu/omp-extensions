@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import select
+import signal
 import shutil
 import struct
 import subprocess
@@ -11,6 +12,8 @@ import tempfile
 import threading
 import time
 import unittest
+
+import pyte
 
 from test_support import OMP_BIN, isolated_env, set_grouping_time, write_grouping_clock, write_yaml
 
@@ -104,12 +107,8 @@ class GroupingTuiTests(unittest.TestCase):
             fixture_root = root
             (root / "input.txt").write_text("grouping fixture\n")
             grouping = write_grouping_clock(root)
-            snapshot = root / "screen.json"
             observer = root / "observer.ts"
             observer.write_text('''
-import { TranscriptContainer } from "@oh-my-pi/pi-tui/chrome/transcript-container";
-import { AssistantMessageComponent } from "@oh-my-pi/pi-tui/chat/assistant-message";
-import { writeFileSync } from "node:fs";
 import { setGroupingTime } from "./grouping-clock.ts";
 export default function(pi) {
   pi.on("tool_execution_start", ({toolName}) => {
@@ -120,17 +119,9 @@ export default function(pi) {
     async execute() {
       return {content:[{type:"text",text:"Foreground wait completed"}],details:{}};
     }});
-  pi.registerCommand("grouping-snapshot", {description:"Read rendered transcript for the offline smoke",handler:(args,ctx)=>{
-    ctx.ui.setWidget("snapshot",tui=>{
-      const roots=tui.children.filter(root=>root instanceof TranscriptContainer);
-      const messages=roots.flatMap(root=>root.children.filter(child=>child instanceof AssistantMessageComponent).map(child=>child.render(Number(args) || 80).map(row=>Bun.stripANSI(row))));
-      writeFileSync(''' + json.dumps(str(snapshot)) + ''',JSON.stringify(messages));
-      return {render:()=>[],invalidate(){}};
-    });
-    ctx.ui.setWidget("snapshot",undefined);
-  }});
 }
 ''')
+
             write_yaml(root / "models.yml", {"providers": {"grouping-test": {
                 "baseUrl": f"http://127.0.0.1:{server.server_port}/v1", "api": "openai-responses",
                 "auth": "apiKey", "apiKey": "test-only-key", "models": [{"id": "fixture", "name": "Fixture",
@@ -149,7 +140,16 @@ export default function(pi) {
             env.pop("PI_CONFIG_FILES", None)
             write_yaml(root / "keybindings.yml", {"app.tools.expand": "Ctrl+]", "app.tools.toggleVisibility": "Ctrl+O",
                                                        "app.session.observe": [], "app.exit": []})
+            screen = None
+            stream = None
+            resize_fd = None
+
             def launch(resume=False):
+                nonlocal screen, stream, resize_fd
+                if resize_fd is not None:
+                    os.close(resize_fd)
+                screen = pyte.Screen(80, 60)
+                stream = pyte.Stream(screen)
                 master, slave = pty.openpty()
                 self.addCleanup(os.close, master)
                 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 60, 80, 0, 0))
@@ -159,7 +159,7 @@ export default function(pi) {
                 if resume:
                     command.append("--continue")
                 process = subprocess.Popen(command, env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
-                os.close(slave)
+                resize_fd = slave
                 return process, master
 
             process, master = launch()
@@ -176,6 +176,7 @@ export default function(pi) {
                         if not chunk:
                             break
                         output.extend(chunk)
+                        stream.feed(chunk.decode(errors="replace"))
 
             def wait_for(text, timeout=60):
                 deadline = time.monotonic() + timeout
@@ -187,14 +188,9 @@ export default function(pi) {
                         break
                 self.fail(f"Missing {text!r}; output: {output[-5000:].decode(errors='replace')}")
 
-            def capture(width=80):
-                snapshot.unlink(missing_ok=True)
-                os.write(master, f"/grouping-snapshot {width}\r".encode())
-                deadline = time.monotonic() + 10
-                while not snapshot.exists() and time.monotonic() < deadline:
-                    drain()
-                self.assertTrue(snapshot.exists(), output[-5000:].decode(errors="replace"))
-                return json.loads(snapshot.read_text())
+            def capture(_width=80):
+                drain(0.5)
+                return [row.rstrip() for row in screen.display]
 
             def stop():
                 if process.poll() is None:
@@ -214,39 +210,40 @@ export default function(pi) {
                 (root / "provider-gap-ready").write_text("ready")
                 wait_for("FINAL_DONE", timeout=30)
                 drain(0.5)
-                messages = capture()
-                rendered = "\n".join(row for message in messages for row in message)
-                compact_message = next(message for message in messages if any("SECOND_COMMENTARY" in row for row in message))
-                compact_body = [row for row in compact_message if "3 tools" not in row]
+                rows = capture()
+                rendered = "\n".join(rows)
+                compact_body = [row.rstrip() for row in rows if "SECOND_COMMENTARY" in row]
                 self.assertIn("3 tools", rendered)
                 self.assertIn("10 tools", rendered)
                 self.assertIn("1 failed", rendered)
-                long_gap = rendered[rendered.index("SECOND_COMMENTARY"):rendered.index("THIRD_COMMENTARY")].splitlines()
-                long_marker = next(row for row in long_gap if "✦" in row)
-                self.assertRegex(long_marker, r"^ 2m01s ✦ 2m01s · 10 tools")
+                long_gap = rendered[rendered.index("SECOND_COMMENTARY"):rendered.index("THIRD_COMMENTARY")]
+                long_marker = next(row for row in long_gap.splitlines() if "✦" in row)
+                self.assertRegex(long_marker.strip(), r"^2m01s ✦ 2m01s · 10 tools")
                 provider_gap = rendered[rendered.index("THIRD_COMMENTARY"):rendered.index("AFTER_LONG_GAP")]
                 self.assertNotIn("✦", provider_gap)
-                self.assertRegex(provider_gap, r"(?m)^ 12s\s*$")
-                final_message = next(message for message in messages if any("FINAL_DONE" in row for row in message))
-                final_line = next(row for row in final_message if "══ Done" in row)
-                self.assertRegex(final_line.rstrip(), r"^ ══ Done · 2m13s · 2 tools · 1 failed ═+$")
+                self.assertRegex(provider_gap, r"(?m)^\s*12s\s*$")
+                final_line = next(row for row in rows if "══ Done" in row)
+                self.assertRegex(final_line.strip(), r"^══ Done · 2m13s · 2 tools · 1 failed ═+$")
                 self.assertNotIn("✦", final_line)
-                fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 60, 48, 0, 0))
-                drain(0.3)
-                mobile = "\n".join(row for message in capture(48) for row in message)
-                self.assertIn(" ══ Done", mobile)
+                fcntl.ioctl(resize_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 60, 48, 0, 0))
+                os.kill(process.pid, signal.SIGWINCH)
+                drain(0.8)
+                mobile_rows = capture(48)
+                mobile = "\n".join(mobile_rows)
+                self.assertIn("══ Done", mobile)
                 self.assertIn("1 failed", mobile)
-                self.assertRegex(mobile, r"(?m)^ 2m01s ✦ 2m01s")
+                self.assertRegex(mobile, r"(?m)^\s*2m01s ✦ 2m01s")
                 self.assertIn("FINAL_DONE", mobile)
-                self.assertTrue(all(len(row) <= 48 for row in mobile.splitlines()))
-                fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 60, 80, 0, 0))
-                drain(0.3)
+                self.assertTrue(all(len(row) <= 48 for row in mobile_rows if row), mobile_rows)
+                fcntl.ioctl(resize_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 60, 80, 0, 0))
+                os.kill(process.pid, signal.SIGWINCH)
+                drain(0.8)
                 os.write(master, b"\x13")
                 wait_for("Grouping off")
-                off_messages = capture()
-                off = "\n".join(row for message in off_messages for row in message)
-                unmarked_body = next(message for message in off_messages if any("SECOND_COMMENTARY" in row for row in message))
-                self.assertEqual([row.rstrip() for row in compact_body], [row.rstrip() for row in unmarked_body])
+                off_rows = capture()
+                off = "\n".join(off_rows)
+                unmarked_body = [row.rstrip() for row in off_rows if "SECOND_COMMENTARY" in row]
+                self.assertEqual(compact_body, unmarked_body)
                 self.assertNotIn("✦", off)
                 self.assertNotIn("══ Done", off)
                 self.assertIn("FINAL_DONE", off)
@@ -254,12 +251,13 @@ export default function(pi) {
                 wait_for("UNPHASED_DONE")
                 os.write(master, b"/grouping\r")
                 wait_for("Grouping on")
-                messages = capture()
-                self.assertNotIn("══", "\n".join(messages[-1]))
-                self.assertIn("══ Done", "\n".join(row for message in messages for row in message))
+                rows = capture()
+                rendered = "\n".join(rows)
+                self.assertNotIn("══", rendered[rendered.index("UNPHASED_DONE"):])
+                self.assertIn("══ Done", rendered)
                 os.write(master, b"\x0f")
                 drain(0.3)
-                self.assertIn("══ Done", "\n".join(row for message in capture() for row in message))
+                self.assertIn("══ Done", "\n".join(capture()))
                 os.write(master, b"\x0f")
                 drain(0.3)
                 output.clear()
@@ -280,17 +278,19 @@ export default function(pi) {
                 process, master = launch(resume=True)
                 output.clear()
                 wait_for("Fixture")
-                restored = "\n".join(row for message in capture() for row in message)
+                restored = "\n".join(capture())
                 self.assertNotIn("══ Done", restored)
                 self.assertIn("UNPHASED_DONE", restored)
                 os.write(master, b"/grouping\r")
                 wait_for("Grouping off")
-                restored = "\n".join(row for message in capture() for row in message)
+                restored = "\n".join(capture())
                 self.assertNotIn("══ Done", restored)
                 self.assertNotIn("✦", restored)
                 os.write(master, b"Continue after resuming.\r")
                 wait_for("RESUMED_DONE")
-                resumed_reply = "\n".join(capture()[-1])
+                resumed_rows = capture()
+                resumed_rendered = "\n".join(resumed_rows)
+                resumed_reply = resumed_rendered[resumed_rendered.index("RESUMED_DONE"):]
                 self.assertNotIn("══ Done", resumed_reply)
                 self.assertIn("RESUMED_DONE", resumed_reply)
                 self.assertEqual(len(requests), 6)

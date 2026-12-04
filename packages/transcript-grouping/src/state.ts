@@ -131,6 +131,10 @@ export class GroupingState {
     if (this.lastTextAt !== undefined) this.lastTextAt = this.now();
   }
 
+  groupedMessages(): AssistantMessage[] {
+    return [...this.messages.values()];
+  }
+
   finish(message?: AssistantMessage): AssistantMessage | undefined {
     if (this.startedAt === undefined) return;
     if (message?.stopReason === "stop" && !message.content.some(block => block.type === "toolCall")) {
@@ -160,8 +164,13 @@ export class GroupingState {
     const key = messageKey(message);
     const group = this.groups.get(key);
     const full = this.messages.get(key);
-    const block = message.content[localIndex];
+    const block = message.content[localIndex] ?? message.content.at(-1);
     if (!group || !full || block?.type !== "text") return;
+    const direct = full.content[localIndex];
+    if (direct?.type === "text" && direct.text.startsWith(block.text)
+      && (!block.textSignature || direct.textSignature === block.textSignature)) {
+      return group.texts.find(item => item.index === localIndex);
+    }
     // Native slices omit tools; smooth streaming displays a prefix of provider text.
     let occurrence = 0;
     for (let index = 0; index < localIndex; index++) {
